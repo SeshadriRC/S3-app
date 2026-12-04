@@ -1,0 +1,48 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: s3-file-manager
+  namespace: s3-app
+  labels:
+    app: s3-file-manager
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: s3-file-manager
+  template:
+    metadata:
+      labels:
+        app: s3-file-manager
+    spec:
+      containers:
+        - name: s3-file-manager
+          image: s3-k8s-app:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - configMapRef:
+                name: s3-app-config
+            - secretRef:
+                name: aws-s3-credentials
+                optional: true
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8000
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: 8000
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "192Mi"

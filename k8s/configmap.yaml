@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s3-app-config
+  namespace: s3-app
+data:
+  # Replace with your actual AWS S3 bucket name and region
+  S3_BUCKET_NAME: "terraform-state-seshadri"
+  AWS_REGION: "ap-south-1"
+  # Optional key prefix inside the bucket (e.g., "k8s-lab")
+  S3_PREFIX: "k8s-lab"
+  # Leave empty for real AWS S3; set only for LocalStack/MinIO testing
+  S3_ENDPOINT_URL: ""

@@ -1,0 +1,9 @@
+.env
+*.secret.yaml
+k8s/secret.yaml
+k8s/kubectl
+k8s/kubectl.sha256
+target/
+__pycache__/
+.pytest_cache/
+*.pyc

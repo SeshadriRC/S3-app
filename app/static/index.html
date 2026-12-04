@@ -1,0 +1,141 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>K8s AWS S3 File Manager</title>
+  <style>
+    :root { --bg: #0f172a; --card: #1e293b; --border: #334155; --text: #e2e8f0; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); max-width: 980px; margin-inline: auto; }
+    h1 { margin: 0 0 6px; font-size: 1.5rem; }
+    .sub { color: var(--muted); margin-bottom: 18px; font-size: 0.92rem; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px; margin-bottom: 16px; }
+    .card h2 { margin: 0 0 12px; font-size: 1.05rem; color: var(--accent); }
+    .pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+    .ok { background: rgba(34, 197, 94, 0.15); color: var(--ok); }
+    .warn { background: rgba(245, 158, 11, 0.15); color: var(--warn); }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+    input, textarea, button { padding: 8px 10px; border-radius: 6px; border: 1px solid var(--border); background: #0f172a; color: var(--text); font-size: 0.9rem; }
+    button { background: var(--accent); color: #0f172a; border: none; font-weight: 600; cursor: pointer; }
+    button.danger { background: var(--err); color: #fff; }
+    button.secondary { background: #334155; color: var(--text); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { text-align: left; padding: 8px 6px; border-bottom: 1px solid var(--border); }
+    th { color: var(--muted); }
+    .msg { font-size: 0.85rem; color: var(--accent); margin-top: 6px; min-height: 18px; }
+  </style>
+</head>
+<body>
+  <h1>Kubernetes AWS S3 Integration App</h1>
+  <div class="sub">Running on kind cluster (<code>my-first-cluster</code>) &bull; FastAPI + Boto3</div>
+
+  <div class="card">
+    <h2>S3 Connection Status</h2>
+    <div id="statusBox">Checking S3 bucket configuration...</div>
+  </div>
+
+  <div class="card">
+    <h2>Upload File or Text Note to S3</h2>
+    <div class="row">
+      <input type="file" id="fileInput" />
+      <button onclick="uploadBinary()">Upload File</button>
+    </div>
+    <div class="row">
+      <input type="text" id="textKey" placeholder="notes/hello.txt" style="width: 220px;" />
+      <input type="text" id="textBody" placeholder="Hello from kind Kubernetes!" style="flex: 1;" />
+      <button onclick="uploadText()">Save Text Object</button>
+    </div>
+    <div id="uploadMsg" class="msg"></div>
+  </div>
+
+  <div class="card">
+    <div class="row" style="justify-content: space-between; align-items: center;">
+      <h2 style="margin: 0;">Bucket Objects</h2>
+      <button class="secondary" onclick="loadAll()">Refresh</button>
+    </div>
+    <table>
+      <thead><tr><th>Key</th><th>Size (bytes)</th><th>Last Modified</th><th>Actions</th></tr></thead>
+      <tbody id="filesBody"></tbody>
+    </table>
+  </div>
+
+  <script>
+    async function checkStatus() {
+      const res = await fetch('/api/s3/status');
+      const data = await res.json();
+      const cls = data.connected ? 'ok' : 'warn';
+      const label = data.connected ? `CONNECTED (${data.bucket} / ${data.region})` : 'NOT CONNECTED';
+      document.getElementById('statusBox').innerHTML =
+        `<span class="pill ${cls}">${label}</span> <span style="margin-left:8px;color:#cbd5e1;">${data.message}</span>`;
+      return data.connected;
+    }
+
+    async function loadFiles() {
+      const tbody = document.getElementById('filesBody');
+      const res = await fetch('/api/files');
+      if (!res.ok) {
+        const err = await res.json();
+        tbody.innerHTML = `<tr><td colspan="4" style="color:#94a3b8;">${err.detail}</td></tr>`;
+        return;
+      }
+      const data = await res.json();
+      if (!data.files.length) {
+        tbody.innerHTML = `<tr><td colspan="4" style="color:#94a3b8;">Bucket is empty.</td></tr>`;
+        return;
+      }
+      tbody.innerHTML = data.files.map(f => `
+        <tr>
+          <td>${f.key}</td>
+          <td>${f.size}</td>
+          <td>${f.last_modified}</td>
+          <td>
+            <a href="/api/files/download?key=${encodeURIComponent(f.key)}" style="color:#38bdf8;margin-right:10px;">Download</a>
+            <button class="danger" onclick="deleteObj('${f.key.replace(/'/g, "\\'")}')">Delete</button>
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    async function uploadBinary() {
+      const input = document.getElementById('fileInput');
+      const msg = document.getElementById('uploadMsg');
+      if (!input.files.length) { msg.textContent = 'Select a file first.'; return; }
+      const fd = new FormData();
+      fd.append('file', input.files[0]);
+      const res = await fetch('/api/files/upload', { method: 'POST', body: fd });
+      const data = await res.json();
+      msg.textContent = res.ok ? `Uploaded ${data.key} (${data.size} bytes)` : `Error: ${data.detail}`;
+      await loadFiles();
+    }
+
+    async function uploadText() {
+      const key = document.getElementById('textKey').value.trim();
+      const content = document.getElementById('textBody').value;
+      const msg = document.getElementById('uploadMsg');
+      if (!key) { msg.textContent = 'Enter an S3 key (e.g. notes/hello.txt).'; return; }
+      const res = await fetch('/api/files/text', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ key, content })
+      });
+      const data = await res.json();
+      msg.textContent = res.ok ? `Saved ${data.key} (${data.size} bytes)` : `Error: ${data.detail}`;
+      await loadFiles();
+    }
+
+    async function deleteObj(key) {
+      await fetch(`/api/files?key=${encodeURIComponent(key)}`, { method: 'DELETE' });
+      await loadFiles();
+    }
+
+    async function loadAll() {
+      const ok = await checkStatus();
+      if (ok) await loadFiles();
+      else document.getElementById('filesBody').innerHTML = `<tr><td colspan="4" style="color:#94a3b8;">Configure S3_BUCKET_NAME & AWS credentials to list files.</td></tr>`;
+    }
+
+    loadAll();
+  </script>
+</body>
+</html>
