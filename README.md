@@ -23,45 +23,61 @@ A lightweight **FastAPI + Boto3** Kubernetes application built for hands-on **Am
 ## Prerequisites
 
 - **AWS CLI v2**, **kubectl**, **eksctl**, and **Docker**
-- An active AWS CLI session (`aws sts get-caller-identity`)
-- An existing **Amazon EKS cluster** (or create a lab cluster with `eksctl`):
-  ```bash
-  export AWS_REGION="ap-south-1"
-  export EKS_CLUSTER_NAME="my-eks-cluster"
-
-  # Optional: create a small 2-node EKS lab cluster if you don't have one yet
-  eksctl create cluster \
-    --name "$EKS_CLUSTER_NAME" \
-    --region "$AWS_REGION" \
-    --nodegroup-name standard-workers \
-    --node-type t3.medium \
-    --nodes 2 \
-    --managed
-
-  aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
-  kubectl get nodes
-  ```
+- Configured AWS CLI credentials (`aws configure` / `aws sts get-caller-identity`)
 
 ---
 
-## Quick Start (Automated EKS Deploy)
+## Step 1: Create Amazon EKS Cluster (Manual Step-by-Step)
 
-1. Run unit tests locally:
+Set your lab environment variables first:
+
+```bash
+export AWS_REGION="ap-south-1"
+export EKS_CLUSTER_NAME="s3-app-eks"
+export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
+export S3_BUCKET_NAME="eks-s3-lab-${AWS_ACCOUNT_ID}-${AWS_REGION}"
+export S3_PREFIX="eks-lab"
+```
+
+1. **Create the EKS control plane without a nodegroup:**
    ```bash
-   docker build -t s3-k8s-app:1.0.0 .
-   docker run --rm -v "$PWD/app":/app -w /app s3-k8s-app:1.0.0 pytest -v
+   eksctl create cluster --name="$EKS_CLUSTER_NAME" \
+                         --region="$AWS_REGION" \
+                         --zones="${AWS_REGION}a,${AWS_REGION}b" \
+                         --without-nodegroup
    ```
-2. Deploy everything end-to-end (creates S3 bucket if missing, creates IAM policy, pushes image to ECR, sets up IRSA, applies `k8s/` manifests, and waits for rollout):
+
+2. **Associate the IAM OIDC provider (required for IRSA):**
    ```bash
-   export AWS_REGION="ap-south-1"
-   export EKS_CLUSTER_NAME="my-eks-cluster"
-   export S3_BUCKET_NAME="eks-s3-lab-$(aws sts get-caller-identity --query Account --output text)-${AWS_REGION}"
-   export S3_PREFIX="eks-lab"
-
-   ./scripts/deploy-eks.sh
+   eksctl utils associate-iam-oidc-provider \
+     --region "$AWS_REGION" \
+     --cluster "$EKS_CLUSTER_NAME" \
+     --approve
    ```
 
-If you prefer doing every step manually for real-time EKS practice, follow sections **1 through 8** below.
+3. **Create the managed nodegroup (private networking + ECR & ALB access):**
+   ```bash
+   eksctl create nodegroup --cluster="$EKS_CLUSTER_NAME" \
+                           --region="$AWS_REGION" \
+                           --name="${EKS_CLUSTER_NAME}-ng-private" \
+                           --node-type=t3.medium \
+                           --nodes-min=2 \
+                           --nodes-max=3 \
+                           --node-volume-size=20 \
+                           --managed \
+                           --asg-access \
+                           --external-dns-access \
+                           --full-ecr-access \
+                           --appmesh-access \
+                           --alb-ingress-access \
+                           --node-private-networking
+   ```
+
+4. **Update `~/.kube/config` and verify cluster nodes:**
+   ```bash
+   aws eks update-kubeconfig --region "$AWS_REGION" --name "$EKS_CLUSTER_NAME"
+   kubectl get nodes
+   ```
 
 ---
 
@@ -77,16 +93,6 @@ docker run --rm -v "$PWD/app":/app -w /app s3-k8s-app:1.0.0 pytest -v
 ```
 
 ### 2. Create S3 Bucket & Least-Privilege IAM Policy
-
-Set environment variables for your lab session:
-
-```bash
-export AWS_REGION="ap-south-1"
-export EKS_CLUSTER_NAME="my-eks-cluster"
-export AWS_ACCOUNT_ID="$(aws sts get-caller-identity --query Account --output text)"
-export S3_BUCKET_NAME="eks-s3-lab-${AWS_ACCOUNT_ID}-${AWS_REGION}"
-export S3_PREFIX="eks-lab"
-```
 
 Create the S3 bucket (if you don't already have one):
 
@@ -149,12 +155,9 @@ docker push "$ECR_URI"
 
 #### Option A (Recommended): IRSA (IAM Roles for Service Accounts)
 
-```bash
-eksctl utils associate-iam-oidc-provider \
-  --region "$AWS_REGION" \
-  --cluster "$EKS_CLUSTER_NAME" \
-  --approve
+Since the OIDC provider was already associated in **Step 1**, create the IAM role and `ServiceAccount` (`s3-app-sa`):
 
+```bash
 eksctl create iamserviceaccount \
   --cluster "$EKS_CLUSTER_NAME" \
   --region "$AWS_REGION" \
@@ -259,20 +262,25 @@ kubectl -n s3-app get pods,svc -o wide
 
 ## Cleanup
 
-Delete the IRSA `ServiceAccount` and `s3-app` namespace (keeps your S3 bucket/ECR/IAM policy intact by default):
+1. **Remove IRSA ServiceAccount, Kubernetes namespace, and lab AWS resources:**
+   ```bash
+   eksctl delete iamserviceaccount \
+     --cluster "$EKS_CLUSTER_NAME" \
+     --region "$AWS_REGION" \
+     --namespace s3-app \
+     --name s3-app-sa || true
 
-```bash
-./scripts/cleanup-eks.sh
-```
+   kubectl delete namespace s3-app || true
 
-To also remove the IAM policy, ECR repository, and lab S3 bucket:
+   aws iam delete-policy \
+     --policy-arn "arn:aws:iam::${AWS_ACCOUNT_ID}:policy/eks-s3-file-manager-policy" || true
 
-```bash
-DELETE_AWS_RESOURCES=true ./scripts/cleanup-eks.sh
-```
+   aws ecr delete-repository --repository-name "$ECR_REPO" --region "$AWS_REGION" --force || true
+   aws s3 rb "s3://${S3_BUCKET_NAME}" --force || true
+   ```
+2. **Delete the lab EKS cluster (if you created a dedicated one):**
+   ```bash
+   eksctl delete cluster --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
+   ```
 
-If you created a dedicated lab EKS cluster for this exercise:
-
-```bash
-eksctl delete cluster --name "$EKS_CLUSTER_NAME" --region "$AWS_REGION"
-```
+*(Optional helper scripts are also included in `scripts/deploy-eks.sh` and `scripts/cleanup-eks.sh` if you ever want automated deploy/teardown.)*
