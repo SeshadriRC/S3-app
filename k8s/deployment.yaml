@@ -15,10 +15,26 @@ spec:
       labels:
         app: s3-file-manager
     spec:
+      serviceAccountName: s3-app-sa
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: s3-file-manager
+          # Replaced automatically by scripts/deploy-eks.sh, or update with your ECR URI:
+          # <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/s3-k8s-app:1.0.0
           image: s3-k8s-app:1.0.0
           imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8000
           envFrom:

@@ -3,12 +3,18 @@ kind: Service
 metadata:
   name: s3-file-manager
   namespace: s3-app
+  labels:
+    app: s3-file-manager
+  # Uncomment for AWS Load Balancer Controller NLB (internet-facing):
+  # annotations:
+  #   service.beta.kubernetes.io/aws-load-balancer-type: "external"
+  #   service.beta.kubernetes.io/aws-load-balancer-nlb-target-type: "ip"
+  #   service.beta.kubernetes.io/aws-load-balancer-scheme: "internet-facing"
 spec:
-  type: NodePort
+  type: LoadBalancer
   selector:
     app: s3-file-manager
   ports:
     - name: http
       port: 80
       targetPort: 8000
-      nodePort: 30080

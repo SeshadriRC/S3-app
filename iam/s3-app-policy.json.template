@@ -1,0 +1,31 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "HeadAndListBucketPrefix",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket"
+      ],
+      "Resource": "arn:aws:s3:::${S3_BUCKET_NAME}",
+      "Condition": {
+        "StringLikeIfExists": {
+          "s3:prefix": [
+            "${S3_PREFIX}/*",
+            "${S3_PREFIX}"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "ObjectReadWriteDelete",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::${S3_BUCKET_NAME}/${S3_PREFIX}/*"
+    }
+  ]
+}

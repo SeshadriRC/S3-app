@@ -28,7 +28,7 @@
 </head>
 <body>
   <h1>Kubernetes AWS S3 Integration App</h1>
-  <div class="sub">Running on kind cluster (<code>my-first-cluster</code>) &bull; FastAPI + Boto3</div>
+  <div class="sub">Running on Amazon EKS &bull; FastAPI + Boto3</div>
 
   <div class="card">
     <h2>S3 Connection Status</h2>
@@ -43,7 +43,7 @@
     </div>
     <div class="row">
       <input type="text" id="textKey" placeholder="notes/hello.txt" style="width: 220px;" />
-      <input type="text" id="textBody" placeholder="Hello from kind Kubernetes!" style="flex: 1;" />
+      <input type="text" id="textBody" placeholder="Hello from Amazon EKS!" style="flex: 1;" />
       <button onclick="uploadText()">Save Text Object</button>
     </div>
     <div id="uploadMsg" class="msg"></div>
