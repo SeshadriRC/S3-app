@@ -8,6 +8,6 @@ data:
   S3_BUCKET_NAME: "terraform-state-seshadri"
   AWS_REGION: "ap-south-1"
   # Optional key prefix inside the bucket (e.g., "eks-lab")
-  S3_PREFIX: "eks-lab"
+  S3_PREFIX: "kind-lab"
   # Leave empty for real AWS S3; set only for LocalStack/MinIO testing
   S3_ENDPOINT_URL: ""

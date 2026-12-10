@@ -135,7 +135,7 @@ else
 fi
 
 log "[7/7] Deploying application and waiting for rollout..."
-sed "s|image: s3-k8s-app:1.0.0|image: ${ECR_URI}|" \
+sed "s|image: .*|image: ${ECR_URI}|" \
   "${ROOT_DIR}/k8s/deployment.yaml" > "${TMP_DIR}/deployment.yaml"
 kubectl apply -f "${TMP_DIR}/deployment.yaml"
 kubectl apply -f "${ROOT_DIR}/k8s/service.yaml"

@@ -16,6 +16,9 @@ spec:
         app: s3-file-manager
     spec:
       serviceAccountName: s3-app-sa
+      # Mounts the ServiceAccount token at /var/run/secrets/kubernetes.io/serviceaccount/token
+      # (overrides the ServiceAccount setting). Kept `true` explicitly for EKS SA token workflows;
+      # set to `false` if using only static Secret keys and the pod never needs a K8s SA token.
       automountServiceAccountToken: true
       securityContext:
         runAsNonRoot: true
@@ -28,7 +31,7 @@ spec:
         - name: s3-file-manager
           # Replaced automatically by scripts/deploy-eks.sh, or update with your ECR URI:
           # <AWS_ACCOUNT_ID>.dkr.ecr.<AWS_REGION>.amazonaws.com/s3-k8s-app:1.0.0
-          image: s3-k8s-app:1.0.0
+          image: sesharc/s3-k8s-app:1.0.0
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false

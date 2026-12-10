@@ -27,6 +27,77 @@ A lightweight **FastAPI + Boto3** Kubernetes application built for hands-on **Am
 
 ---
 
+## Local Testing on `kind` (Before Moving to EKS)
+
+Before provisioning an Amazon EKS cluster, you can validate the container image, manifests, and API/UI locally on a `kind` cluster (even on a modest laptop — `k8s/deployment.yaml` requests `50m` CPU / `64Mi` RAM per replica, `384Mi` max total for 2 replicas).
+
+### How `kind` Differs from EKS
+
+| Component | Amazon EKS | Local `kind` |
+|---|---|---|
+| **Container Image** | Push to Amazon ECR (`scripts/deploy-eks.sh`) | Build locally and load directly via `kind load docker-image` (`imagePullPolicy: IfNotPresent`) |
+| **S3 Auth** | IRSA (`eksctl`) or EKS Pod Identity via `s3-app-sa` | No OIDC/IRSA locally — use the optional `aws-s3-credentials` Secret (real AWS S3) or local MinIO/LocalStack with `S3_ENDPOINT_URL` |
+| **Service Exposure** | AWS ELB/NLB (`type: LoadBalancer` gets an external hostname) | `EXTERNAL-IP` stays `<pending>` — access via `kubectl -n s3-app port-forward svc/s3-file-manager 8080:80` |
+
+> **WSL2 Note:** If running on Windows + WSL2, ensure Docker Desktop is started and **Settings → Resources → WSL Integration** is enabled for your WSL distro (e.g., `Ubuntu-24.04`) so `docker` and `kind` can reach `/var/run/docker.sock`.
+
+### Local `kind` Practicals (Completed Workflow)
+
+1. **Verify Docker & the multi-node `kind` cluster:**
+   ```bash
+   docker info --format 'Server: {{.ServerVersion}}'
+   kind get clusters
+   # If none exists: kind create cluster --name kind
+   kubectl get nodes
+   # Expected: kind-control-plane, kind-worker, kind-worker2 (Ready)
+   ```
+2. **Build, unit-test, and load the image into `kind`:**
+   ```bash
+   docker build -t s3-k8s-app:1.0.0 .
+   # Optional: tag with your Docker Hub repo (e.g., sesharc/s3-k8s-app:1.0.0)
+   # Use -o cache_dir=/tmp/pytest_cache to avoid PytestCacheWarning under UID 10001 on WSL bind mounts
+   docker run --rm -v "$PWD/app":/app -w /app s3-k8s-app:1.0.0 pytest -v -o cache_dir=/tmp/pytest_cache
+   kind load docker-image sesharc/s3-k8s-app:1.0.0 --name kind
+   ```
+   *(If you push the image to a public registry instead of `kind load`, `kind` nodes can pull it directly when `image:` in `k8s/deployment.yaml` references that tag.)*
+3. **Configure the S3 backend (Real AWS S3 or Offline MinIO/LocalStack):**
+   - **Real AWS S3 (used in `kind` lab):**
+     1. Create the namespace and configure `k8s/configmap.yaml` (`S3_BUCKET_NAME`, `AWS_REGION`, `S3_PREFIX: "kind-lab"`, `S3_ENDPOINT_URL: ""`).
+     2. Create `k8s/secret.yaml` (git-ignored) from `k8s/secret.example.yaml` — use `data:` with `base64`-encoded keys (`echo -n 'VALUE' | base64` / `echo 'ENCODED' | base64 -d`), **or** create directly with `--from-literal`:
+        ```bash
+        kubectl apply -f k8s/namespace.yaml
+        kubectl -n s3-app create secret generic aws-s3-credentials \
+          --from-literal=AWS_ACCESS_KEY_ID="YOUR_ACCESS_KEY_ID" \
+          --from-literal=AWS_SECRET_ACCESS_KEY="YOUR_SECRET_ACCESS_KEY"
+        ```
+   - **Offline MinIO/LocalStack:** Deploy MinIO/LocalStack in-cluster, set `S3_ENDPOINT_URL` in `k8s/configmap.yaml` to its cluster service URL, and pass matching credentials in `aws-s3-credentials`. *(Note: `/api/files/presign` embeds the configured `S3_ENDPOINT_URL` hostname, while `/api/files/download` streams through the FastAPI pod over `port-forward`.)*
+4. **Deploy manifests and verify rollout across worker nodes:**
+   ```bash
+   kubectl apply -f k8s/serviceaccount.yaml
+   kubectl apply -f k8s/configmap.yaml
+   kubectl apply -f k8s/deployment.yaml
+   kubectl apply -f k8s/service.yaml
+
+   kubectl -n s3-app rollout status deployment/s3-file-manager --timeout=180s
+   kubectl -n s3-app get sa,cm,secret,deploy,pods,svc -o wide
+   # Verify both replicas are 1/1 Running on kind-worker / kind-worker2
+   # Note: svc/s3-file-manager EXTERNAL-IP stays <pending> on kind (no cloud LB controller)
+   ```
+5. **Access via `port-forward` and test endpoints:**
+   ```bash
+   kubectl -n s3-app port-forward svc/s3-file-manager 8080:80
+   # Open http://localhost:8080 in your browser, or test in another shell:
+   curl -s http://localhost:8080/healthz
+   curl -s http://localhost:8080/readyz
+   curl -s http://localhost:8080/api/s3/status
+   ```
+6. **Clean up `kind` lab resources (optional, before moving to EKS):**
+   ```bash
+   kubectl delete namespace s3-app
+   ```
+
+---
+
 ## Step 1: Create Amazon EKS Cluster (Manual Step-by-Step)
 
 Set your lab environment variables first:
@@ -91,6 +162,11 @@ Verify the application before building and pushing to ECR:
 docker build -t s3-k8s-app:1.0.0 .
 docker run --rm -v "$PWD/app":/app -w /app s3-k8s-app:1.0.0 pytest -v
 ```
+
+> **Why separate `COPY` instructions in `Dockerfile`?**
+> 1. **Layer caching:** Copying `app/requirements.txt` and running `pip install` before app code keeps the dependency layer cached across code changes.
+> 2. **Cleaner runtime image:** Explicitly copying `app/main.py` and `app/static` omits `app/test_main.py` from the image (the test command above bind-mounts `$PWD/app` at runtime).
+> 3. **Preserving `static/`:** Docker `COPY` flattens directory contents into the target path, so `COPY app/static ./static` is kept separate from `COPY app/main.py ./main.py` to retain `/app/static/index.html`.
 
 ### 2. Create S3 Bucket & Least-Privilege IAM Policy
 
@@ -193,12 +269,24 @@ kubectl -n s3-app create secret generic aws-s3-credentials \
   --from-literal=AWS_SECRET_ACCESS_KEY="YOUR_SECRET_ACCESS_KEY"
 ```
 
+If you are editing a Secret manifest manually with `data:` (instead of `stringData:` in `k8s/secret.example.yaml`), encode and verify values with `base64` (`-n` avoids encoding a trailing newline):
+
+```bash
+# Encode a secret value for Kubernetes Secret `data:`
+echo -n 'YOUR_SECRET_VALUE' | base64
+
+# Decode/verify an encoded value
+echo 'BASE64_ENCODED_VALUE' | base64 -d
+```
+
+> **Watch out for double-encoding:** `k8s/secret.example.yaml` uses `stringData:` (Kubernetes encodes plain text automatically). Only use `base64`-encoded values under `data:`, never under `stringData:`.
+
 ### 6. Deploy Application & Service to EKS
 
 Substitute your ECR image and apply `k8s/deployment.yaml` and `k8s/service.yaml`:
 
 ```bash
-sed "s|image: s3-k8s-app:1.0.0|image: ${ECR_URI}|" k8s/deployment.yaml | kubectl apply -f -
+sed "s|image: .*|image: ${ECR_URI}|" k8s/deployment.yaml | kubectl apply -f -
 kubectl apply -f k8s/service.yaml
 
 kubectl -n s3-app rollout status deployment/s3-file-manager --timeout=180s
